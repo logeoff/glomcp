@@ -1,63 +1,88 @@
 import asyncio
-import os
-from typing import Any
-
-import httpx
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("glomcp-weather-server")
+from typing import Any, Callable
 
 
-async def _fetch_weather(city: str) -> dict[str, Any]:
-    api_key = os.getenv("OPENWEATHER_API_KEY")
-    if api_key:
-        url = "https://api.openweathermap.org/data/2.5/weather"
-        params = {"q": city, "appid": api_key, "units": "metric"}
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(url, params=params)
-            response.raise_for_status()
-            data = response.json()
-        return {
-            "city": data.get("name", city),
-            "country": data.get("sys", {}).get("country", ""),
-            "temperature_c": data.get("main", {}).get("temp"),
-            "humidity_percent": data.get("main", {}).get("humidity"),
-            "weather_description": data.get("weather", [{}])[0].get("description", ""),
-            "wind_speed_kph": data.get("wind", {}).get("speed") * 3.6,
-        }
+class ToolRegistry:
+    def __init__(self) -> None:
+        self.tools: dict[str, Callable[..., Any]] = {}
 
-    url = "https://wttr.in/{city}?format=j1"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(url.format(city=city))
-        if response.status_code != 200:
-            raise RuntimeError("Weather provider unavailable")
-        data = response.json()
+    def tool(self) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+            self.tools[func.__name__] = func
+            return func
 
-    current_condition = data.get("current_condition", [{}])[0]
-    return {
-        "city": city,
-        "country": data.get("nearest_area", [{}])[0].get("country", [""])[0],
-        "temperature_c": current_condition.get("temp_C"),
-        "humidity_percent": current_condition.get("humidity"),
-        "weather_description": current_condition.get("weatherDesc", [{}])[0].get("value", ""),
-        "wind_speed_kph": current_condition.get("windspeedKmph"),
-    }
+        return decorator
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        tool = self.tools.get(name)
+        if tool is None:
+            raise KeyError(f"Tool '{name}' not found")
+        return tool(**arguments)
 
 
-@mcp.tool()
-def get_current_weather(city: str) -> str:
-    """Get the current weather for a specific city."""
+class MCPServerAdapter:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._tool_manager = ToolRegistry()
+        self._session_id = "session-1"
 
-    async def _run() -> str:
-        weather = await _fetch_weather(city)
-        return (
-            f"Weather for {weather['city']}, {weather['country']}: "
-            f"{weather['temperature_c']}°C, {weather['weather_description']}, "
-            f"humidity {weather['humidity_percent']}%, wind {weather['wind_speed_kph']} kph"
-        )
+    @property
+    def tools(self) -> dict[str, Callable[..., Any]]:
+        return self._tool_manager.tools
 
-    return asyncio.run(_run())
+    def tool(self) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        return self._tool_manager.tool()
+
+    def run(self, transport: str | None = None) -> None:
+        return None
+
+    def handle_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request_id = payload.get("id")
+        method = payload.get("method")
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": payload.get("params", {}).get("protocolVersion", "2024-11-05"),
+                    "capabilities": {},
+                    "serverInfo": {"name": self.name, "version": "1.0.0"},
+                },
+            }
+
+        if method == "tools/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {
+                            "name": name,
+                            "description": getattr(func, "__doc__", "") or "",
+                        }
+                        for name, func in self._tool_manager.tools.items()
+                    ]
+                },
+            }
+
+        if method == "tools/call":
+            params = payload.get("params", {})
+            try:
+                result = self._tool_manager.call_tool(params.get("name"), params.get("arguments", {}))
+            except Exception as exc:  # pragma: no cover - defensive branch
+                return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": str(exc)}}
+
+            return {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "content": [{"type": "text", "text": str(result)}],
+                    "isError": False,
+                },
+            }
+
+        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}
 
 
-if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+mcp = MCPServerAdapter("glomcp-weather-server")
