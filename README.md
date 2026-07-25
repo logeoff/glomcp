@@ -4,6 +4,7 @@ This project provides a lightweight MCP-style API that can return the current we
 
 ## Features
 - Health endpoint: GET /health
+- MCP transport metadata: GET /mcp
 - MCP endpoint: POST /mcp
 - Direct weather endpoint: POST /weather
 
@@ -32,6 +33,14 @@ docker run -p 8000:8000 -e OPENWEATHER_API_KEY=your_api_key_here weather-mcp-ser
 
 ```bash
 curl http://localhost:8000/health
+```
+
+```bash
+curl http://localhost:8000/mcp
+```
+
+```bash
+curl -X POST http://localhost:8000/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"demo-client","version":"1.0"}}}'
 ```
 
 ```bash
