@@ -1,8 +1,10 @@
 import os
+import uuid
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Weather MCP Server", version="1.0.0")
@@ -47,12 +49,49 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/mcp")
+def streamable_http_info() -> dict[str, Any]:
+    return {
+        "transport": "streamable-http",
+        "status": "ok",
+        "endpoint": "/mcp",
+        "message": "Use POST requests with MCP JSON-RPC messages.",
+    }
+
+
 @app.post("/mcp")
-async def mcp_endpoint(request: MCPRequest) -> dict[str, Any]:
-    if request.method == "tools/list":
-        return {
-            "jsonrpc": "2.0",
-            "id": request.id,
+async def mcp_endpoint(request: Request) -> Response:
+    payload = await request.json()
+    jsonrpc = payload.get("jsonrpc", "2.0")
+    request_id = payload.get("id")
+    method = payload.get("method")
+    params = payload.get("params") or {}
+
+    session_id = request.headers.get("mcp-session-id") or f"glomcp-{uuid.uuid4().hex[:8]}"
+
+    if method == "initialize":
+        response_body = {
+            "jsonrpc": jsonrpc,
+            "id": request_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "serverInfo": {"name": "glomcp-weather-server", "version": "1.0.0"},
+                "capabilities": {"tools": {"listChanged": False}},
+            },
+        }
+        response = JSONResponse(content=response_body)
+        response.headers["mcp-session-id"] = session_id
+        return response
+
+    if method == "notifications/initialized" or method == "ping":
+        response = JSONResponse(content={"jsonrpc": jsonrpc, "id": request_id, "result": {}})
+        response.headers["mcp-session-id"] = session_id
+        return response
+
+    if method == "tools/list":
+        response_body = {
+            "jsonrpc": jsonrpc,
+            "id": request_id,
             "result": {
                 "tools": [
                     {
@@ -67,10 +106,13 @@ async def mcp_endpoint(request: MCPRequest) -> dict[str, Any]:
                 ]
             },
         }
+        response = JSONResponse(content=response_body)
+        response.headers["mcp-session-id"] = session_id
+        return response
 
-    if request.method == "tools/call":
-        name = (request.params or {}).get("name")
-        arguments = (request.params or {}).get("arguments", {})
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments", {})
         if name != "get_current_weather":
             raise HTTPException(status_code=404, detail="Tool not found")
 
@@ -79,9 +121,9 @@ async def mcp_endpoint(request: MCPRequest) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="A city is required")
 
         weather = await fetch_current_weather(city)
-        return {
-            "jsonrpc": "2.0",
-            "id": request.id,
+        response_body = {
+            "jsonrpc": jsonrpc,
+            "id": request_id,
             "result": {
                 "content": [
                     {
@@ -95,6 +137,9 @@ async def mcp_endpoint(request: MCPRequest) -> dict[str, Any]:
                 ]
             },
         }
+        response = JSONResponse(content=response_body)
+        response.headers["mcp-session-id"] = session_id
+        return response
 
     raise HTTPException(status_code=400, detail="Unsupported MCP method")
 

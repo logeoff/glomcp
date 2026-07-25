@@ -16,10 +16,35 @@ class WeatherMCPServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
+    def test_streamable_http_metadata(self) -> None:
+        response = self.client.get("/mcp")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["transport"], "streamable-http")
+
+    def test_initialize_request(self) -> None:
+        response = self.client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-client", "version": "1.0"},
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["result"]["serverInfo"]["name"], "glomcp-weather-server")
+        self.assertIn("mcp-session-id", response.headers)
+
     def test_mcp_tools_list(self) -> None:
         response = self.client.post(
             "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -40,7 +65,7 @@ class WeatherMCPServerTests(unittest.TestCase):
             "/mcp",
             json={
                 "jsonrpc": "2.0",
-                "id": 2,
+                "id": 3,
                 "method": "tools/call",
                 "params": {"name": "get_current_weather", "arguments": {"city": "London"}},
             },
